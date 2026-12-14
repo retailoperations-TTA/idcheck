@@ -343,7 +343,7 @@ details.numbers table{margin-top:8px}
 <div id="banners">
   <p class="focusbar" id="focusbar" hidden>The scanner can't type into this page right now. Click anywhere on this page to turn it back on.</p>
   <p class="focusbar" id="scanwarn" hidden></p>
-  <p class="warnbar" id="nostore" hidden>This computer isn't assigned to a store yet, so scans aren't being saved.<button class="btn-ink small" data-open="setup">Pick a store</button></p>
+  <p class="warnbar" id="nostore" hidden>This computer hasn't been set to a store today, so scans aren't being saved.<button class="btn-ink small" data-open="setup">Enter runner email</button></p>
 </div>
 
 <main id="viewScan" class="desk">
@@ -559,12 +559,14 @@ details.numbers table{margin-top:8px}
 <!-- First-run setup -->
 <dialog id="dlgSetup" aria-labelledby="suTitle">
   <form class="dlg" id="setupForm" novalidate>
-    <h2 id="suTitle">Set up this computer</h2>
-    <p class="dlg-sub">Pick the store this scanner is in. Every scan is counted under this store.</p>
-    <div class="storepick" id="suStores"></div>
+    <h2 id="suTitle">Which store is this computer scanning for?</h2>
+    <p class="dlg-sub" id="suSub">Enter the store's runner email. It only sets the store these scans are counted under &mdash; it doesn't open Visits, Bans or Reports.</p>
+    <label id="suEmailRow">Runner email <input id="suEmail" type="email" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="runner.soho@thetravelagency.co"></label>
+    <div class="storepick" id="suStores" hidden></div>
     <label>Station name <input id="suStation" maxlength="40" placeholder="Front door"></label>
     <p class="err" id="suErr" role="alert"></p>
-    <div class="dlg-actions"><button type="submit" class="btn-ink">Save</button></div>
+    <div class="dlg-actions"><button type="submit" class="btn-ink">Start scanning</button></div>
+    <p class="hint" id="suAdminRow">Manager? <button type="button" class="btn-plain small" id="suAdmin">Sign in and pick the store</button></p>
   </form>
 </dialog>
 
@@ -575,9 +577,10 @@ details.numbers table{margin-top:8px}
     <section>
       <h3>This computer</h3>
       <div class="two">
-        <label>Store <select id="setStore"><option value="">Not set</option></select></label>
+        <label>Store <input id="setStoreName" readonly placeholder="Not set"></label>
         <label>Station name <input id="setStation" maxlength="40" placeholder="Front door"></label>
       </div>
+      <p class="hint">Set each day from the store's runner email. <button type="button" class="btn-plain small" data-open="setup">Change store</button></p>
       <p class="hint" id="cloudLine"></p>
     </section>
     <section>
@@ -1042,6 +1045,16 @@ const FIREBASE_CONFIG = {
 };
 const MANAGER_EMAILS = ['retailoperations@thetravelagency.co', 'paul@harbourcommunity.com', 'mark.muniz@thetravelagency.co', 'victoria.mahon@harbourcommunity.com', 'mike.conway@harbourcommunity.com'];
 
+/* Each store has its own runner mailbox. Typing it is how a till says which
+   store it is scanning for. It is not a sign-in: it opens nothing. Visits,
+   Bans and Reports still need a manager Google account. */
+const RUNNER_EMAILS = {
+  'runner.soho@thetravelagency.co': 'soho',
+  'runner.unionsquare@thetravelagency.co': 'usq',
+  'runner.downtownbrooklyn@thetravelagency.co': 'dtbk',
+  'runner.fifthavenue@thetravelagency.co': 'fifth'
+};
+
 const STORES = [
   { id: 'soho',  name: 'SoHo',              color: 'var(--s1)' },
   { id: 'usq',   name: 'Union Square',      color: 'var(--s2)' },
@@ -1058,7 +1071,7 @@ const BAN_REASONS = [
   ['other', 'Other']
 ];
 
-const APP_VERSION = '1.9.1';
+const APP_VERSION = '1.10.0';
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const DEDUPE_MS = 120000; // same card again within 2 minutes is counted once
 const BAN_WAIT_MS = 1500; // how long a scan waits on the ban list before showing
@@ -1075,7 +1088,7 @@ const ls = {
   set(k, v) { try { localStorage.setItem('ttaid.' + k, JSON.stringify(v)); } catch (e) {} }
 };
 const S = {
-  store: ls.get('store', ''), station: ls.get('station', ''),
+  store: ls.get('store', ''), station: ls.get('station', ''), storeDay: ls.get('storeDay', ''),
   minAge: ls.get('minAge', 21), clearSecs: ls.get('clearSecs', 20),
   sound: ls.get('sound', true), showRaw: ls.get('showRaw', false)
 };
@@ -1085,6 +1098,15 @@ function saveS() { Object.keys(S).forEach(k => ls.set(k, S[k])); }
 const storeName = id => (STORES.find(s => s.id === id) || {}).name || '';
 const pad2 = n => String(n).padStart(2, '0');
 const dayKey = d => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+/* A till confirms its store once a day with the store's runner email. A till
+   already set up before this went in counts as confirmed today, so nobody is
+   interrupted mid-shift; it asks from tomorrow. */
+if (S.store && !S.storeDay) { S.storeDay = dayKey(new Date()); ls.set('storeDay', S.storeDay); }
+const lower = e => String(e == null ? '' : e).trim().toLowerCase();
+const runnerStore = e => RUNNER_EMAILS[lower(e)] || '';
+const isManagerEmail = e => MANAGER_EMAILS.map(x => x.toLowerCase()).includes(lower(e));
+const needSetup = () => !S.store || S.storeDay !== dayKey(new Date());
+function setStoreToday(id) { S.store = id; S.storeDay = dayKey(new Date()); saveS(); refreshStatus(); renderCloud(); }
 const hhmm = d => { let h = d.getHours(), m = pad2(d.getMinutes()); const ap = h < 12 ? 'am' : 'pm'; h = h % 12 || 12; return h + ':' + m + ' ' + ap; };
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const BAN_LABEL = Object.fromEntries(BAN_REASONS);
@@ -1223,7 +1245,7 @@ function refreshStatus() {
   else if (trouble === 'fail') { st.dataset.s = 'fail'; $('#statusText').textContent = 'Scans are failing'; }
   else if (trouble === 'quiet') { st.dataset.s = 'quiet'; $('#statusText').textContent = 'No scans lately'; }
   else { st.dataset.s = 'ready'; $('#statusText').textContent = 'Ready to scan'; }
-  $('#nostore').hidden = !!S.store;
+  $('#nostore').hidden = !needSetup();
   $('#brandStore').textContent = S.store ? storeName(S.store) + (S.station ? ', ' + S.station : '') : '';
 }
 window.addEventListener('focus', refreshStatus);
@@ -1384,7 +1406,7 @@ function finishScan() {
   // dropping it silently looked like the scanner did nothing.
   const scannerSpeed = n >= 4 && gap < 60;
   if (raw.replace(/\s/g, '').length < 16 && !scannerSpeed) { Pre.p = null; refreshStatus(); return; }
-  $$('dialog').forEach(d => d.open && d.close());
+  $$('dialog').forEach(d => { if (d.open && !(d.id === 'dlgSetup' && needSetup())) d.close(); });
   T.typed = Scan.last - Scan.t0; T.quiet = performance.now() - Scan.last; T.last = Scan.last; T.ban = 0; T.pre = false; T.seq = 0;
   Scan.checking = true; refreshStatus();
   scansBusy++;
@@ -1665,7 +1687,7 @@ function record(r, v, method, keys) {
   if (r.cardKey) recent.set(r.cardKey, now);
   bumpTally(v.status);
   try { logScan(r, v, method, now); } catch (e) { console.warn('ID Check list failed', e); }
-  if (!S.store) return 'Not saved: this computer has no store yet.';
+  if (needSetup()) return 'Not saved: enter the store\u2019s runner email first.';
   const d = new Date(now);
   // idScans/idDaily get only non-identifying fields. The name and
   // description ride along in `visit` and go to the manager-only idVisits.
@@ -1916,11 +1938,10 @@ document.addEventListener('click', e => {
   const o = e.target.closest('[data-open]'); if (o) { openDialog(o.dataset.open); return; }
   const c = e.target.closest('[data-close]'); if (c) c.closest('dialog').close();
 });
-const setStore = $('#setStore');
-STORES.forEach(s => { setStore.add(new Option(s.name, s.id)); $('#rStore').add(new Option(s.name, s.id)); });
+STORES.forEach(s => { $('#rStore').add(new Option(s.name, s.id)); });
 $('#suStores').innerHTML = STORES.map(s => `<label><input type="radio" name="suStore" value="${s.id}"> ${esc(s.name)}</label>`).join('');
 function fillSettings() {
-  setStore.value = S.store; $('#setStation').value = S.station; $('#setAge').value = S.minAge;
+  $('#setStoreName').value = storeName(S.store) || 'Not set'; $('#setStation').value = S.station; $('#setAge').value = S.minAge;
   $('#setClear').value = String(S.clearSecs); $('#setSound').checked = S.sound; $('#setRaw').checked = S.showRaw;
   const kb = ls.get('kbFix', {}), kbN = kb.day === dayKey(new Date()) ? kb.n : 0;
   $('#diagKb').textContent = kbN ? kbN + (kbN === 1 ? ' scan' : ' scans') + ' today came in while this computer’s keyboard language was not US English. ID Check corrected ' + (kbN === 1 ? 'it' : 'them') + ', but set the language back to English (US) so other programs aren’t affected.' : '';
@@ -1931,22 +1952,73 @@ $('#diagCopy').addEventListener('click', () => {
   const txt = 'ID Check ' + APP_VERSION + ', ' + (storeName(S.store) || 'no store') + (S.station ? ', ' + S.station : '') + '\n' + (diagText() || 'No failed scans recorded.');
   navigator.clipboard.writeText(txt).then(() => toast('Copied'), () => toast('Couldn’t copy'));
 });
+/* Admin path: a manager signs in and picks the store, because a manager
+   address doesn't belong to one store the way a runner mailbox does. */
+let suAdmin = false, suSignedInHere = false;
+function showSetupMode() {
+  $('#suEmailRow').hidden = suAdmin;
+  $('#suStores').hidden = !suAdmin;
+  $('#suAdminRow').hidden = suAdmin;
+  $('#suSub').textContent = suAdmin
+    ? 'Signed in as ' + ((cloud.user && cloud.user.email) || 'a manager') + '. Pick the store this computer is scanning for.'
+    : "Enter the store's runner email. It only sets the store these scans are counted under \u2014 it doesn't open Visits, Bans or Reports.";
+}
 function fillSetup() {
+  suAdmin = !!(cloud.user && !cloud.user.isAnonymous && isManager(cloud.user));
+  suSignedInHere = false;
+  $('#suEmail').value = '';
   $$('#suStores input').forEach(i => { i.checked = i.value === S.store; });
   $('#suStation').value = S.station; $('#suErr').textContent = '';
+  showSetupMode();
 }
-setStore.addEventListener('change', () => { S.store = setStore.value; saveS(); refreshStatus(); renderCloud(); });
+$('#suAdmin').addEventListener('click', async () => {
+  $('#suErr').textContent = '';
+  if (!cloud.auth || !cloud.au) { $('#suErr').textContent = 'Still connecting to Firebase. Try again in a moment.'; return; }
+  let res = null;
+  try {
+    const provider = new cloud.au.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    res = await cloud.au.signInWithPopup(cloud.auth, provider);
+  } catch (err) { $('#suErr').textContent = 'Sign-in didn\u2019t finish (' + (err.code || 'error') + '). Try again.'; return; }
+  const u = res && res.user;
+  if (!isManager(u)) {
+    $('#suErr').textContent = ((u && u.email) || 'That account') + ' isn\u2019t on the manager list.';
+    await signOutMgr();
+    return;
+  }
+  suAdmin = true; suSignedInHere = true; mgrTouch(); showSetupMode();
+});
 $('#setStation').addEventListener('change', e => { S.station = e.target.value.trim(); saveS(); refreshStatus(); });
 $('#setAge').addEventListener('change', e => { const n = parseInt(e.target.value, 10); S.minAge = n >= 18 && n <= 25 ? n : 21; e.target.value = S.minAge; saveS(); });
 $('#setClear').addEventListener('change', e => { S.clearSecs = parseInt(e.target.value, 10) || 0; saveS(); });
 $('#setSound').addEventListener('change', e => { S.sound = e.target.checked; saveS(); if (S.sound) SOUND.clear(); });
 $('#setRaw').addEventListener('change', e => { S.showRaw = e.target.checked; saveS(); });
-$('#setupForm').addEventListener('submit', e => {
+$('#setupForm').addEventListener('submit', async e => {
   e.preventDefault();
-  const pick = $('#suStores input:checked');
-  if (!pick) { $('#suErr').textContent = 'Pick a store.'; return; }
-  S.store = pick.value; S.station = $('#suStation').value.trim(); saveS();
-  $('#dlgSetup').close(); refreshStatus(); renderCloud();
+  let store = '';
+  if (suAdmin) {
+    const pick = $('#suStores input:checked');
+    if (!pick) { $('#suErr').textContent = 'Pick a store.'; return; }
+    store = pick.value;
+  } else {
+    const typed = $('#suEmail').value;
+    store = runnerStore(typed);
+    if (!store) {
+      $('#suErr').textContent = isManagerEmail(typed)
+        ? 'That\u2019s a manager address. Use the store\u2019s runner email, or sign in below to pick the store.'
+        : 'That\u2019s not a runner email for any store. Check the address and try again.';
+      return;
+    }
+  }
+  S.station = $('#suStation').value.trim();
+  setStoreToday(store);
+  $('#dlgSetup').close();
+  toast('Scanning for ' + storeName(store) + '.');
+  // A manager who signed in here just to set the store doesn't stay signed
+  // in on a shop-floor till. One who was already working in Reports does.
+  const signOutAfter = suAdmin && suSignedInHere;
+  suAdmin = false; suSignedInHere = false;
+  if (signOutAfter) await signOutMgr();
 });
 const samples = C.makeSamples(new Date());
 $('#samples').innerHTML = samples.map((s, i) => `<button type="button" data-sample="${i}">${esc(s.label)}</button>`).join('');
@@ -2094,6 +2166,8 @@ setInterval(() => {
   if (!cloud.user) signInAnon(); // backup for the sign-in retry timer
   if (pending.length) flush(); // retry scans that haven't saved yet
   keepWarm(); // reopen the keep-warm listener if it was dropped
+  // A till left running overnight asks again in the morning.
+  if (needSetup() && viewName() === 'scan' && !$$('dialog').some(d => d.open)) openDialog('setup');
 }, 30000);
 
 function toast(msg) {
@@ -2827,7 +2901,7 @@ window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() =
 
 /* ---------------- start ---------------- */
 renderTally(); refreshStatus(); route(); renderCloud(); initCloud();
-if (!S.store) setTimeout(() => openDialog('setup'), 300);
+if (needSetup()) setTimeout(() => openDialog('setup'), 300);
 window.IDCheckDebug = { handleRaw, drawReports, R, S, T, clearRecent: () => recent.clear() }; // used for testing
 })();
 </script>
