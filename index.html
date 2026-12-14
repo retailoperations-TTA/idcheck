@@ -1071,7 +1071,7 @@ const BAN_REASONS = [
   ['other', 'Other']
 ];
 
-const APP_VERSION = '1.10.0';
+const APP_VERSION = '1.10.1';
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const DEDUPE_MS = 120000; // same card again within 2 minutes is counted once
 const BAN_WAIT_MS = 1500; // how long a scan waits on the ban list before showing
@@ -1296,6 +1296,10 @@ function inField(el) {
   return false;
 }
 function anyDialogOpen() { return $$('dialog').some(d => d.open); }
+/* An ID barcode starts with '@', so '@' begins a scan even when a field has
+   the focus. Not in a box where a person types an email address: there the
+   '@' is theirs, and swallowing it ate the rest of what they typed. */
+const typesAt = el => !!el && el.tagName === 'INPUT' && el.type === 'email';
 function arm() {
   clearTimeout(Scan.timer);
   // Passport text has no header, but its check digits say when all of it is in.
@@ -1359,7 +1363,7 @@ document.addEventListener('keydown', e => {
         if (k === 'Escape' && !anyDialogOpen() && current) { e.preventDefault(); clearResult(); }
         return;
       }
-      if (inField(document.activeElement) && k !== '@') return;
+      if (inField(document.activeElement) && (k !== '@' || typesAt(document.activeElement))) return;
     }
     newScan(); refreshStatus();
   }
