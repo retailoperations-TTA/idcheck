@@ -1071,7 +1071,7 @@ const BAN_REASONS = [
   ['other', 'Other']
 ];
 
-const APP_VERSION = '1.10.1';
+const APP_VERSION = '1.11.0';
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const DEDUPE_MS = 120000; // same card again within 2 minutes is counted once
 const BAN_WAIT_MS = 1500; // how long a scan waits on the ban list before showing
@@ -2198,7 +2198,8 @@ async function loadBanIndex(force) {
 const banFor = x => (x.person && BX.keys.get(x.person)) || (x.alt && BX.keys.get(x.alt)) || null;
 
 /* ---------------- Visits ---------------- */
-const VS = { day: dayKey(new Date()), store: S.store || 'all', find: '', rows: [], token: 0 };
+const VS = { day: dayKey(new Date()), store: S.store || 'all', find: '', rows: [], token: 0, last: null, more: false };
+const FIND_PAGE = 400; // last-name searches load this many visits at a time; Show more loads the next batch
 $$('#vStore, #bStore').forEach(sel => STORES.forEach(s => sel.add(new Option(s.name, s.id))));
 $('#vStore').value = VS.store;
 $('#vDay').value = VS.day;
@@ -2222,16 +2223,42 @@ async function loadVisits() {
   const find = normName(VS.find);
   $('#vRange').textContent = 'Loading…';
   let q;
-  if (find) q = fs.query(col, fs.where('lastKey', '>=', find), fs.where('lastKey', '<=', find + ''), fs.orderBy('lastKey'), fs.limit(400));
+  if (find) q = findQuery(find);
   else if (VS.store === 'all') q = fs.query(col, fs.where('day', '==', VS.day));
   else q = fs.query(col, fs.where('day', '==', VS.day), fs.where('store', '==', VS.store));
   try {
     const [snap] = await Promise.all([fs.getDocs(q), loadBanIndex()]);
     if (tok !== VS.token) return;
     VS.rows = snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
+    VS.last = snap.docs[snap.docs.length - 1] || null;
+    VS.more = !!find && snap.docs.length >= FIND_PAGE;
     drawVisits();
   } catch (err) {
     if (tok === VS.token) { $('#vRange').textContent = 'Couldn’t load visits (' + (err.code || err.message) + ').'; $('#vList').innerHTML = ''; }
+  }
+}
+function findQuery(find, after) {
+  const { fs } = cloud, col = fs.collection(liveDb(), 'idVisits');
+  const parts = [fs.where('lastKey', '>=', find), fs.where('lastKey', '<=', find + ''), fs.orderBy('lastKey')];
+  if (after) parts.push(fs.startAfter(after));
+  parts.push(fs.limit(FIND_PAGE));
+  return fs.query(col, ...parts);
+}
+// Loads the next batch of a last-name search and adds it to the list
+async function loadMoreVisits() {
+  const find = normName(VS.find);
+  if (!cloud.db || !find || !VS.more || !VS.last) return;
+  const tok = VS.token, btn = $('#vMore');
+  if (btn) { btn.disabled = true; btn.textContent = 'Loading…'; }
+  try {
+    const snap = await cloud.fs.getDocs(findQuery(find, VS.last));
+    if (tok !== VS.token) return;
+    VS.rows = VS.rows.concat(snap.docs.map(d => Object.assign({ id: d.id }, d.data())));
+    VS.last = snap.docs[snap.docs.length - 1] || VS.last;
+    VS.more = snap.docs.length >= FIND_PAGE;
+    drawVisits();
+  } catch (err) {
+    if (tok === VS.token && btn) { btn.disabled = false; btn.textContent = 'Couldn’t load more (' + (err.code || err.message) + '). Try again'; }
   }
 }
 function visitRow(x, withDate) {
@@ -2249,7 +2276,7 @@ function drawVisits() {
   const where = VS.store === 'all' ? 'all stores' : storeName(VS.store);
   const n = rows.length + (rows.length === 1 ? ' visit' : ' visits');
   $('#vRange').textContent = find
-    ? 'Last names starting with “' + find + '”, ' + where + ', any date: ' + n + (VS.rows.length >= 400 ? ' (first 400, type more of the name)' : '')
+    ? 'Last names starting with “' + find + '”, ' + where + ', any date: ' + n + (VS.more ? ' so far' : '')
     : new Date(VS.day + 'T12:00').toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' }) + ', ' + where + ': ' + n;
   if (!rows.length) {
     $('#vList').innerHTML = `<li class="empty">${find ? 'Nobody by that last name.' : 'No visits saved for this day.'} Only scanned IDs and passports are saved as visits, not manual checks.</li>`;
@@ -2260,12 +2287,14 @@ function drawVisits() {
     if (!find && x.hour !== lastHour) { lastHour = x.hour; html += `<li class="v-hour">${hourHead(x.hour)}</li>`; }
     html += visitRow(x, !!find);
   });
+  if (VS.more) html += `<li class="empty"><button type="button" class="btn-plain small" id="vMore" data-more>Show ${FIND_PAGE} more</button> or type more of the name to narrow it down.</li>`;
   $('#vList').innerHTML = html;
 }
 function visitById(id) { return VS.rows.find(x => x.id === id) || PV.rows.find(x => x.id === id); }
 document.addEventListener('click', e => {
   const h = e.target.closest('[data-hist]'); if (h) { const x = visitById(h.dataset.hist); if (x) openPerson(x); return; }
   const b = e.target.closest('[data-ban]'); if (b) { const x = visitById(b.dataset.ban); if (x) openBan({ mode: 'visit', row: x }); return; }
+  if (e.target.closest('[data-more]')) { loadMoreVisits(); return; }
   if (e.target.closest('[data-goban]')) { $$('dialog').forEach(d => d.open && d.close()); location.hash = '#bans'; }
 });
 
