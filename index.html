@@ -343,7 +343,7 @@ details.numbers table{margin-top:8px}
 <div id="banners">
   <p class="focusbar" id="focusbar" hidden>The scanner can't type into this page right now. Click anywhere on this page to turn it back on.</p>
   <p class="focusbar" id="scanwarn" hidden></p>
-  <p class="warnbar" id="nostore" hidden>This computer hasn't been set to a store today, so scans aren't being saved.<button class="btn-ink small" data-open="setup">Enter runner email</button></p>
+  <p class="warnbar" id="nostore" hidden><span id="nostoreText">This computer hasn't been set to a store, so scans aren't being saved.</span><button class="btn-ink small" id="nostoreBtn" data-open="setup">Enter runner email</button></p>
 </div>
 
 <main id="viewScan" class="desk">
@@ -580,7 +580,7 @@ details.numbers table{margin-top:8px}
         <label>Store <input id="setStoreName" readonly placeholder="Not set"></label>
         <label>Station name <input id="setStation" maxlength="40" placeholder="Front door"></label>
       </div>
-      <p class="hint">Set each day from the store's runner email. <button type="button" class="btn-plain small" data-open="setup">Change store</button></p>
+      <p class="hint">Set once from the store's runner email; confirm it each day from the bar at the top. <button type="button" class="btn-plain small" data-open="setup">Change store</button></p>
       <p class="hint" id="cloudLine"></p>
     </section>
     <section>
@@ -1071,7 +1071,7 @@ const BAN_REASONS = [
   ['other', 'Other']
 ];
 
-const APP_VERSION = '1.11.0';
+const APP_VERSION = '1.12.0';
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const DEDUPE_MS = 120000; // same card again within 2 minutes is counted once
 const BAN_WAIT_MS = 1500; // how long a scan waits on the ban list before showing
@@ -1098,14 +1098,17 @@ function saveS() { Object.keys(S).forEach(k => ls.set(k, S[k])); }
 const storeName = id => (STORES.find(s => s.id === id) || {}).name || '';
 const pad2 = n => String(n).padStart(2, '0');
 const dayKey = d => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-/* A till confirms its store once a day with the store's runner email. A till
-   already set up before this went in counts as confirmed today, so nobody is
-   interrupted mid-shift; it asks from tomorrow. */
+/* A till is set to a store once with the store's runner email and keeps
+   saving under that store from then on. It is asked to confirm the store
+   again each day, but that is only a reminder bar: a till nobody has
+   re-confirmed still saves (1.11 stopped saving until someone did, and the
+   other stores' scans were being thrown away all day). */
 if (S.store && !S.storeDay) { S.storeDay = dayKey(new Date()); ls.set('storeDay', S.storeDay); }
 const lower = e => String(e == null ? '' : e).trim().toLowerCase();
 const runnerStore = e => RUNNER_EMAILS[lower(e)] || '';
 const isManagerEmail = e => MANAGER_EMAILS.map(x => x.toLowerCase()).includes(lower(e));
-const needSetup = () => !S.store || S.storeDay !== dayKey(new Date());
+const noStore = () => !S.store; // never set: scans can't be saved
+const needSetup = () => noStore() || S.storeDay !== dayKey(new Date()); // set, but not confirmed today
 function setStoreToday(id) { S.store = id; S.storeDay = dayKey(new Date()); saveS(); refreshStatus(); renderCloud(); }
 const hhmm = d => { let h = d.getHours(), m = pad2(d.getMinutes()); const ap = h < 12 ? 'am' : 'pm'; h = h % 12 || 12; return h + ':' + m + ' ' + ap; };
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1246,6 +1249,10 @@ function refreshStatus() {
   else if (trouble === 'quiet') { st.dataset.s = 'quiet'; $('#statusText').textContent = 'No scans lately'; }
   else { st.dataset.s = 'ready'; $('#statusText').textContent = 'Ready to scan'; }
   $('#nostore').hidden = !needSetup();
+  $('#nostoreText').textContent = noStore()
+    ? 'This computer hasn\u2019t been set to a store, so scans aren\u2019t being saved.'
+    : 'Still scanning for ' + storeName(S.store) + ' today? Scans are being saved there; confirm it with the runner email when you get a moment.';
+  $('#nostoreBtn').textContent = noStore() ? 'Enter runner email' : 'Confirm store';
   $('#brandStore').textContent = S.store ? storeName(S.store) + (S.station ? ', ' + S.station : '') : '';
 }
 window.addEventListener('focus', refreshStatus);
@@ -1410,7 +1417,7 @@ function finishScan() {
   // dropping it silently looked like the scanner did nothing.
   const scannerSpeed = n >= 4 && gap < 60;
   if (raw.replace(/\s/g, '').length < 16 && !scannerSpeed) { Pre.p = null; refreshStatus(); return; }
-  $$('dialog').forEach(d => { if (d.open && !(d.id === 'dlgSetup' && needSetup())) d.close(); });
+  $$('dialog').forEach(d => { if (d.open && !(d.id === 'dlgSetup' && noStore())) d.close(); });
   T.typed = Scan.last - Scan.t0; T.quiet = performance.now() - Scan.last; T.last = Scan.last; T.ban = 0; T.pre = false; T.seq = 0;
   Scan.checking = true; refreshStatus();
   scansBusy++;
@@ -1691,7 +1698,7 @@ function record(r, v, method, keys) {
   if (r.cardKey) recent.set(r.cardKey, now);
   bumpTally(v.status);
   try { logScan(r, v, method, now); } catch (e) { console.warn('ID Check list failed', e); }
-  if (needSetup()) return 'Not saved: enter the store\u2019s runner email first.';
+  if (noStore()) return 'Not saved: enter the store\u2019s runner email first.';
   const d = new Date(now);
   // idScans/idDaily get only non-identifying fields. The name and
   // description ride along in `visit` and go to the manager-only idVisits.
@@ -2170,8 +2177,10 @@ setInterval(() => {
   if (!cloud.user) signInAnon(); // backup for the sign-in retry timer
   if (pending.length) flush(); // retry scans that haven't saved yet
   keepWarm(); // reopen the keep-warm listener if it was dropped
-  // A till left running overnight asks again in the morning.
-  if (needSetup() && viewName() === 'scan' && !$$('dialog').some(d => d.open)) openDialog('setup');
+  // A till that was never set keeps asking. One set to a store but not
+  // confirmed today only gets the reminder bar (refreshStatus), so the
+  // dialog never sits in front of the scanner.
+  if (noStore() && viewName() === 'scan' && !$$('dialog').some(d => d.open)) openDialog('setup');
 }, 30000);
 
 function toast(msg) {
@@ -2934,7 +2943,7 @@ window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() =
 
 /* ---------------- start ---------------- */
 renderTally(); refreshStatus(); route(); renderCloud(); initCloud();
-if (needSetup()) setTimeout(() => openDialog('setup'), 300);
+if (noStore()) setTimeout(() => openDialog('setup'), 300);
 window.IDCheckDebug = { handleRaw, drawReports, R, S, T, clearRecent: () => recent.clear() }; // used for testing
 })();
 </script>
